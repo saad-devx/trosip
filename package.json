@@ -1,0 +1,38 @@
+{
+  "name": "trosip",
+  "version": "0.1.0",
+  "description": "Save uncommitted work to an encrypted store, restore it anywhere, and send it directly to another machine.",
+  "type": "module",
+  "bin": {
+    "tro": "bin/out.js",
+    "sip": "bin/in.js",
+    "trosip": "bin/config.js"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "engines": {
+    "node": ">=22.15.0 <23 || >=23.8.0"
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\""
+  },
+  "keywords": [
+    "git",
+    "gist",
+    "image",
+    "snapshot",
+    "working-tree",
+    "uncommitted",
+    "p2p",
+    "encrypted",
+    "cli"
+  ],
+  "author": "Saad Bin Arshad",
+  "license": "MIT",
+  "dependencies": {
+    "@number0/iroh": "2.0.0",
+    "mongodb": "^7.10.1"
+  }
+}
