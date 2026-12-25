@@ -1,6 +1,11 @@
 # trosip
 
-Save work that is not committed yet, and get it back anywhere.
+[![npm version](https://badge.fury.io/js/trosip.svg)](https://badge.fury.io/js/trosip)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Node.js Version](https://img.shields.io/node/v/trosip.svg)](https://nodejs.org)
+[![Platform Support](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue.svg)](#platform-setup)
+
+Trosip saves your repository's work as snapshots in compressed and encrypted form and lets you restore across the repositories and different machines easily with P2P functionality.
 
 - `tro` saves every uncommitted change in your project.
 - `sip` restores it: in the same folder, in another copy, or on another machine.
@@ -22,18 +27,42 @@ npm install -g trosip
 
 ```console
 $ tro
+--------------------
 Saved x7def10 login-page@1: 3 changed, 1 new, 1 ignored (12 KB)
 Includes files that git ignores: .env
 Skipped ignored folders: node_modules
 Restore with: sip x7def10
 
 $ sip x7def10
+--------------------
 Restored x7def10 login-page@1 in C:\work\shop
   3 updated: src/app.js, src/cart.js, src/price.js
   2 added: .env, src/login.js
   1 changed in the staging area: src/app.js
 Undo with: sip undo
 ```
+
+### Send to another machine
+
+Both machines need trosip and an internet connection. They can be in different
+networks.
+
+```console
+$ tro -s
+...
+On the other machine, run:
+
+  sip t011eb48d64001a8c5486ac449b96bd4b9c657563312d3154f7
+
+The code works once, while this waits. Press Ctrl+C to stop.
+```
+The machines connect directly if they can, and otherwise through a free public relay of `iroh`. The relay sees your IP address, but not your data, and can be slow with large files. With trosip relay off, none is used, and both machines must be in the same network.
+
+- Anyone with the code can receive the snapshot, so keep it private.
+- If the connection breaks, run the same sip command again to continue.
+
+
+## Commands
 
 | Command                  | What it does                                    |
 | ------------------------ | ----------------------------------------------- |
@@ -86,35 +115,7 @@ A pattern without `/` matches at any depth. `*` matches within one folder and
 `**` across folders. Commas and spaces separate patterns, so write `?` for a
 space in a name.
 
-## Send to another machine
-
-Both machines need trosip and an internet connection. They can be in different
-networks.
-
-```console
-$ tro -s
-...
-On the other machine, run:
-
-  sip t011eb48d64001a8c5486ac449b96bd4b9c657563312d3154f7
-
-The code works once, while this waits. Press Ctrl+C to stop.
-```
-
-The machines connect directly if their networks allow it. Otherwise an
-encrypted relay passes the data on. The relay cannot read it, but it sees the
-IP addresses, the time and the amount of data. If the connection breaks, run
-the same `sip` command again. It continues where it stopped.
-
-Anyone who has the code can receive the snapshot, so treat it like a password
-while `tro -s` waits.
-
-[iroh](https://www.iroh.computer) makes the connection. Its makers offer the
-public relays for free, without a guarantee, for development and hobby use. A
-relay can be slow with large files. With `trosip relay off`, none is used, and
-both machines must be in the same network.
-
-## What is saved
+## Saving Strategy
 
 - Changed, new and deleted files of any type.
 - The staging area, also if a file was edited or deleted after it was staged.
@@ -126,7 +127,7 @@ both machines must be in the same network.
 Outside a git repository, say what to save: `tro -i notes.txt`, or `tro -i .` for
 the whole folder.
 
-## What a restore does
+## Restore Strategy
 
 - What was staged is staged again, and the rest is not. In a clean copy at the
   same commit, `git status` then shows the same as when you saved.
@@ -152,6 +153,7 @@ empty folder, or a MongoDB database:
 
 ```sh
 trosip store D:/snapshots
+#or
 trosip store "mongodb+srv://user:password@cluster0.example.net/trosip"
 ```
 

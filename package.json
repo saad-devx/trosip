@@ -1,7 +1,7 @@
 {
   "name": "trosip",
   "version": "0.1.0",
-  "description": "Save uncommitted work to an encrypted store, restore it anywhere, and send it directly to another machine.",
+  "description": "Trosip saves your repository's work as snapshots in compressed and encrypted form and lets you restore across the repositories and different machines easily with P2P functionality.",
   "type": "module",
   "bin": {
     "tro": "bin/out.js",
