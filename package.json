@@ -1,6 +1,6 @@
 {
   "name": "trosip",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Trosip saves your repository's work as snapshots in compressed and encrypted form and lets you restore across the repositories and different machines easily with P2P functionality.",
   "type": "module",
   "bin": {
