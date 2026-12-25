@@ -31,6 +31,10 @@
   ],
   "author": "Saad Bin Arshad",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/saad-devx/trosip.git"
+  },
   "dependencies": {
     "@number0/iroh": "2.0.0",
     "mongodb": "^7.10.1"

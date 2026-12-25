@@ -3,6 +3,7 @@ name: test
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
 
 permissions:
@@ -25,3 +26,28 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+
+  # npm trusts this file by its name, so there is no token. The name is set on
+  # npmjs.com in the settings of the package.
+  publish:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Check that the tag matches package.json
+        run: |
+          VERSION="v$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "$VERSION" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but package.json has $VERSION"
+            exit 1
+          fi
+      - run: npm publish
