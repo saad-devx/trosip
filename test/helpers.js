@@ -42,10 +42,14 @@ export const exists = (dir, name) => fs.existsSync(path.join(dir, name));
 // The tests, and the commands they start, must not depend on the git settings
 // of this machine. git accepts /dev/null on Windows too. With fixed dates, two
 // repositories with the same files always have the same first commit, which
-// makes them copies of one project.
+// makes them copies of one project. After a commit, git would tidy up in the
+// background, and copying the repository at that moment can fail.
 Object.assign(process.env, {
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "maintenance.auto",
+  GIT_CONFIG_VALUE_0: "false",
   GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z",
   GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z",
   GIT_AUTHOR_NAME: "Test",
