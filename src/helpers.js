@@ -78,17 +78,26 @@ export const ifMissing = (value) => (error) => {
 export const sha256 = (bytes) =>
   createHash("sha256").update(bytes).digest("hex");
 
-/** Runs `work` for every item, eight at a time, and keeps the order. */
+/**
+ * Runs `work` for every item, eight at a time, and keeps the order. After an
+ * error it starts no more, and waits for those that still run.
+ */
 export async function mapLimit(items, work) {
   const results = [];
+  const errors = [];
   let next = 0;
   const worker = async () => {
-    while (next < items.length) {
+    while (next < items.length && errors.length === 0) {
       const index = next++;
-      results[index] = await work(items[index], index);
+      try {
+        results[index] = await work(items[index], index);
+      } catch (error) {
+        errors.push(error);
+      }
     }
   };
   await Promise.all(Array.from({ length: 8 }, worker));
+  if (errors.length > 0) throw errors[0];
   return results;
 }
 

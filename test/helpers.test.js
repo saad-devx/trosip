@@ -1,13 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import {
   checkPath,
+  mapLimit,
   matcher,
   showStore,
   splitList,
   toName,
   toPattern,
 } from "../src/helpers.js";
+
+test("after an error, nothing goes on in the background", async () => {
+  const started = [];
+  const ended = [];
+  const work = async (item) => {
+    started.push(item);
+    if (item === 2) throw new Error("first");
+    await sleep(20);
+    ended.push(item);
+    if (item === 5) throw new Error("second");
+  };
+  const items = Array.from({ length: 20 }, (_, index) => index);
+  await assert.rejects(mapLimit(items, work), { message: "first" });
+  assert.deepEqual(ended, [0, 1, 3, 4, 5, 6, 7], "what ran came to its end");
+  await sleep(60);
+  assert.equal(started.length, 8, "nothing else was started");
+});
 
 test("a file name written as a pattern can be typed in any shell", () => {
   for (const name of [
