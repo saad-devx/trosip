@@ -5,19 +5,24 @@ import {
   createHmac,
   hkdfSync,
   randomBytes,
+  scryptSync,
 } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
 import {
+  CONFIG,
   fail,
   ifMissing,
   isSameProject,
+  mapLimit,
+  PACKAGE,
   sha256,
   UserError,
 } from "./helpers.js";
 
-const FORMAT = 1;
+const FORMAT = 2; // 1 has no marks for deleted snapshots
+const SALT_SIZE = 16;
 const NONCE_SIZE = 12;
 const TAG_SIZE = 16;
 
@@ -87,6 +92,30 @@ export function unpack(packed, limit) {
     : body;
 }
 
+/**
+ * Encrypts bytes. Their name in the store is authenticated with them, so an
+ * object cannot be passed off as another one.
+ */
+function seal(key, bytes, name) {
+  const nonce = randomBytes(NONCE_SIZE);
+  const cipher = createCipheriv("aes-256-gcm", key, nonce);
+  cipher.setAAD(Buffer.from(name));
+  const sealed = [nonce, cipher.update(bytes), cipher.final()];
+  return Buffer.concat([...sealed, cipher.getAuthTag()]);
+}
+
+/** Reverses `seal`. Throws if the key, the bytes or the name are others. */
+function unseal(key, sealed, name) {
+  const nonce = sealed.subarray(0, NONCE_SIZE);
+  const cipher = createDecipheriv("aes-256-gcm", key, nonce, {
+    authTagLength: TAG_SIZE,
+  });
+  cipher.setAAD(Buffer.from(name));
+  cipher.setAuthTag(sealed.subarray(-TAG_SIZE));
+  const bytes = cipher.update(sealed.subarray(NONCE_SIZE, -TAG_SIZE));
+  return Buffer.concat([bytes, cipher.final()]);
+}
+
 const derive = (key, purpose) =>
   Buffer.from(hkdfSync("sha256", key, "", `snapshot-store/1/${purpose}`, 32));
 
@@ -95,18 +124,62 @@ const checkOf = (key) => derive(key, "check").toString("hex").slice(0, 16);
 
 const keyFile = (home, check) => path.join(home, "keys", check);
 
-/** Creates the key of a new store, and returns how the store is described. */
+async function writeKey(home, key) {
+  const file = keyFile(home, checkOf(key));
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  await writeFile(file, `${key.toString("hex")}\n`, { mode: 0o600 });
+}
+
+// A database also holds its key, encrypted with the password in its address, so
+// another computer needs only the address. scrypt makes guessing slow.
+const fromPassword = (password, salt) =>
+  scryptSync(password, salt, 32, { N: 2 ** 17, maxmem: 2 ** 28 });
+
+function lockKey(key, password) {
+  const salt = randomBytes(SALT_SIZE);
+  const sealed = seal(fromPassword(password, salt), key, "key");
+  return Buffer.concat([salt, sealed]).toString("hex");
+}
+
+/** Reverses `lockKey`. Returns an empty key if the password is another one. */
+function unlockKey(locked, password) {
+  const bytes = Buffer.from(locked, "hex");
+  const salt = bytes.subarray(0, SALT_SIZE);
+  try {
+    const secret = fromPassword(password, salt);
+    return unseal(secret, bytes.subarray(SALT_SIZE), "key");
+  } catch {
+    return Buffer.alloc(0);
+  }
+}
+
+/** An id that is not taken yet. It is short, because the user types it. */
+export function newId(taken) {
+  for (;;) {
+    const id = `x${randomBytes(3).toString("hex")}`;
+    if (!taken.includes(id)) return id;
+  }
+}
+
+/** What a store says about itself: its version, and which key it needs. */
+const formatOf = (key, password) =>
+  Buffer.from(
+    JSON.stringify({
+      version: FORMAT,
+      check: checkOf(key),
+      locked: password ? lockKey(key, password) : undefined,
+    }),
+  );
+
+/** Creates the key of a new store, and returns its format. */
 async function create(home, storage) {
   const release = await storage.lock();
   try {
     const existing = await storage.get("format");
     if (existing) return existing; // another process was faster
     const key = randomBytes(32);
-    const check = checkOf(key);
-    const file = keyFile(home, check);
-    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    await writeFile(file, `${key.toString("hex")}\n`, { mode: 0o600 });
-    const format = Buffer.from(JSON.stringify({ version: FORMAT, check }));
+    await writeKey(home, key);
+    const format = formatOf(key, storage.password);
     await storage.put("format", format);
     return format;
   } finally {
@@ -115,9 +188,9 @@ async function create(home, storage) {
 }
 
 /** Reads the key of a store. A new store gets one. */
-async function readKey(home, storage) {
-  const { location } = storage;
-  const { version, check } = JSON.parse(
+async function readKey(home, storage, relock) {
+  const { location, password } = storage;
+  const { version, check, locked } = JSON.parse(
     (await storage.get("format")) ?? (await create(home, storage)),
   );
   if (version > FORMAT) {
@@ -126,21 +199,34 @@ async function readKey(home, storage) {
   const file = keyFile(home, check);
   const text = await readFile(file, "utf8").catch(ifMissing(""));
   const key = Buffer.from(text, "hex");
-  if (checkOf(key) !== check) {
+  if (checkOf(key) === check) {
+    const isOld = version < FORMAT && password !== undefined;
+    if (isOld || relock) await storage.put("format", formatOf(key, password));
+    return key;
+  }
+  if (!password) {
     fail(
-      `${location} can only be opened with its own key. Copy this file from the computer that created it: ${file}`,
+      `${location} can only be opened with its own key.\nCopy this file from the computer that created it: ${file}`,
     );
   }
-  return key;
+  const unlocked = unlockKey(locked ?? "", password);
+  if (checkOf(unlocked) !== check) {
+    fail(
+      `${location} can only be opened with its own key, and this password does not unlock it.\nOn a computer that already uses it, update ${PACKAGE} and run ${CONFIG} remote with the same address. Then try again here.`,
+    );
+  }
+  await writeKey(home, unlocked);
+  return unlocked;
 }
 
 /**
  * Opens a store of snapshots. Every chunk of a file is compressed, encrypted
- * and stored once, however many files and snapshots contain it.
+ * and stored once, however many files and snapshots contain it. `relock` makes
+ * the present password of a database the one that unlocks its key.
  */
-export async function openVault({ home, storage }) {
+export async function openVault({ home, storage, relock = false }) {
   const { location } = storage;
-  const secret = await readKey(home, storage);
+  const secret = await readKey(home, storage, relock);
   const contentKey = derive(secret, "content");
   const nameKey = derive(secret, "name");
 
@@ -151,26 +237,11 @@ export async function openVault({ home, storage }) {
     return `objects/${name.slice(0, 2)}/${name.slice(2)}`;
   }
 
-  // The storage key is authenticated together with the bytes, so an object
-  // cannot be passed off as another one.
-  function encrypt(bytes, storageKey) {
-    const nonce = randomBytes(NONCE_SIZE);
-    const cipher = createCipheriv("aes-256-gcm", contentKey, nonce);
-    cipher.setAAD(Buffer.from(storageKey));
-    const sealed = [nonce, cipher.update(bytes), cipher.final()];
-    return Buffer.concat([...sealed, cipher.getAuthTag()]);
-  }
+  const encrypt = (bytes, storageKey) => seal(contentKey, bytes, storageKey);
 
   function decrypt(sealed, storageKey) {
     try {
-      const nonce = sealed.subarray(0, NONCE_SIZE);
-      const cipher = createDecipheriv("aes-256-gcm", contentKey, nonce, {
-        authTagLength: TAG_SIZE,
-      });
-      cipher.setAAD(Buffer.from(storageKey));
-      cipher.setAuthTag(sealed.subarray(-TAG_SIZE));
-      const bytes = cipher.update(sealed.subarray(NONCE_SIZE, -TAG_SIZE));
-      return Buffer.concat([bytes, cipher.final()]);
+      return unseal(contentKey, sealed, storageKey);
     } catch {
       return fail(`${location} has a damaged file: ${storageKey}`);
     }
@@ -195,25 +266,51 @@ export async function openVault({ home, storage }) {
     return decrypt(sealed, storageKey);
   }
 
-  /** All snapshots, newest first, and the keys of those that are damaged. */
+  const write = ({ key, ...rest }) => {
+    const storageKey = `snapshots/${key}`;
+    const bytes = pack(Buffer.from(JSON.stringify(rest)));
+    return storage.put(storageKey, encrypt(bytes, storageKey));
+  };
+
+  /**
+   * All snapshots, newest first, the marks of those that were deleted, and the
+   * keys of those that are damaged.
+   */
   async function list() {
     const snapshots = [];
+    const deleted = [];
     const damaged = [];
     for (const [storageKey, sealed] of await storage.getAll("snapshots")) {
       const key = path.posix.basename(storageKey);
       try {
         const text = unpack(decrypt(sealed, storageKey)).toString();
-        snapshots.push({ ...JSON.parse(text), key });
+        const found = { ...JSON.parse(text), key };
+        (found.deleted ? deleted : snapshots).push(found);
       } catch (error) {
         if (!(error instanceof UserError)) throw error;
         damaged.push(key);
       }
     }
     snapshots.sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : 0));
-    return { snapshots, damaged };
+    return { snapshots, deleted, damaged };
   }
 
-  /** Saves a snapshot, and returns it with its version and its key. */
+  /** Gives a new snapshot its version and its key, which is also its id. */
+  async function number(snapshot) {
+    const { name, project } = snapshot;
+    const { snapshots, deleted, damaged } = await list();
+    const versions = snapshots
+      .filter((other) => other.name === name)
+      .filter((other) => isSameProject(other.project, project))
+      .map((other) => other.version);
+    // One from another machine keeps its version if that is free here.
+    const isFree = snapshot.version && !versions.includes(snapshot.version);
+    const version = isFree ? snapshot.version : Math.max(0, ...versions) + 1;
+    const taken = [...snapshots, ...deleted].map((other) => other.key);
+    return { ...snapshot, version, key: newId([...taken, ...damaged]) };
+  }
+
+  /** Saves a snapshot. One that has a key already is saved as it is. */
   async function save(snapshot) {
     const release = await storage.lock();
     try {
@@ -225,23 +322,9 @@ export async function openVault({ home, storage }) {
           "CONTENT_GONE",
         );
       }
-      const { name, project } = snapshot;
-      const { snapshots, damaged } = await list();
-      const versions = snapshots
-        .filter((other) => other.name === name)
-        .filter((other) => isSameProject(other.project, project))
-        .map((other) => other.version);
-      // One from another machine keeps its version if that is free here.
-      const isFree = snapshot.version && !versions.includes(snapshot.version);
-      const version = isFree ? snapshot.version : Math.max(0, ...versions) + 1;
-      const saved = { ...snapshot, version };
-      const bytes = pack(Buffer.from(JSON.stringify(saved)));
-      const keys = [...snapshots.map((other) => other.key), ...damaged];
-      let key; // also the id that the user can type, so it is short
-      do key = `x${randomBytes(3).toString("hex")}`;
-      while (keys.includes(key));
-      await storage.put(`snapshots/${key}`, encrypt(bytes, `snapshots/${key}`));
-      return { ...saved, key };
+      const saved = snapshot.key ? snapshot : await number(snapshot);
+      await write(saved);
+      return saved;
     } finally {
       await release();
     }
@@ -307,6 +390,9 @@ export async function openVault({ home, storage }) {
     save,
     list,
 
+    /** Writes only descriptions: of content that is elsewhere, or of none. */
+    write: (snapshots) => mapLimit(snapshots, write),
+
     /**
      * Saves the `snapshot` that `describe` returns, unless it is saved already
      * or empty. Runs `describe` again if its content was deleted meanwhile.
@@ -324,8 +410,11 @@ export async function openVault({ home, storage }) {
       }
     },
 
-    /** Deletes snapshots and all content that nothing else uses. */
-    async remove(keys) {
+    /**
+     * Deletes snapshots and all content that nothing else uses. Of those that
+     * `isElsewhere` returns true for, only the description is kept.
+     */
+    async remove(keys, isElsewhere = () => false) {
       const release = await storage.lock();
       try {
         await storage.remove(keys.map((key) => `snapshots/${key}`));
@@ -333,6 +422,7 @@ export async function openVault({ home, storage }) {
         if (damaged.length > 0) return; // they may still need any content
         const used = new Set(
           snapshots
+            .filter((snapshot) => !isElsewhere(snapshot))
             .flatMap(({ files }) => files.flatMap(chunksIn))
             .map(([hash]) => objectKey(hash)),
         );

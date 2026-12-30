@@ -23,7 +23,6 @@ import {
   writeIndex,
 } from "./git.js";
 import {
-  byVersion,
   checkPath,
   fail,
   HOME_DIR,
@@ -56,7 +55,7 @@ const parentsOf = (name) => {
 /** Refuses the restore because of one path. */
 const refuse = (name, reason) =>
   fail(
-    `${name} ${reason}. Nothing was changed. To restore the rest, add: -x "${toPattern(name)}"`,
+    `${name} ${reason}. Nothing was changed.\nTo restore the rest, add: -x "${toPattern(name)}"`,
   );
 
 // The content of a file is compared by its hash, and a link by its target.
@@ -94,7 +93,7 @@ async function reading(name, work) {
   } catch (error) {
     if (!isAccessError(error)) throw error;
     return fail(
-      `Cannot read ${name} (${error.code}). Close the program that is using it and try again. Nothing was changed.`,
+      `Cannot read ${name} (${error.code}). Nothing was changed.\nClose the program that is using it and try again.`,
     );
   }
 }
@@ -416,12 +415,12 @@ async function backUp(step, staged, root, vault) {
   return saved;
 }
 
-/** The backups of the restores in this folder, newest first. */
+/** The backups of the restores in this folder, the last one first. */
 export async function backupsOf(backups, root) {
   const { snapshots } = await backups.list();
   return snapshots
     .filter(({ project }) => isSameFolder(project.root, root))
-    .sort(byVersion);
+    .sort((a, b) => b.version - a.version);
 }
 
 /** Takes the files back to what the backup holds. */
@@ -482,12 +481,12 @@ export async function restore({ plan, snapshot, root, vault, backups }) {
         await putBack(backup, stage, root, backups);
       } catch (second) {
         fail(
-          `${problem}, and some files could not be put back (${second.message}). Close other programs, then run: ${IN} undo`,
+          `${problem}, and some files could not be put back (${second.message}).\nClose other programs, then run: ${IN} undo`,
         );
       }
       await backups.remove([backup.key]);
       fail(
-        `${problem}. Close the program that is using it and try again. Nothing was changed.`,
+        `${problem}. Nothing was changed.\nClose the program that is using it and try again.`,
       );
     }
     // An undo uses up its backup, so that the next one goes further back.

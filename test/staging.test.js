@@ -351,11 +351,13 @@ describe("staging area", parallel, () => {
     const { here, there, vault } = await twoCopies(t);
     await startMerge(here);
     const home = tempDir(t);
-    const { code, stdout } = await run("out", [], { cwd: here, home });
+    const { code, stdout, stderr } = await run("out", [], { cwd: here, home });
     assert.equal(code, 0);
     assert.match(stdout, /^Saved \S+ ours@1/);
-    const told = stdout.split("\n").filter((line) => /conflict/.test(line));
-    assert.equal(told.length, 1, stdout);
+    assert.match(
+      stderr,
+      /^Warning: .*staging area was not saved.*conflict.*\n$/,
+    );
     const snapshot = await save(vault, here);
     assert.equal(snapshot.staging, undefined);
     assert.ok(snapshot.files.every((file) => file.staged === undefined));
@@ -378,9 +380,9 @@ describe("staging area", parallel, () => {
     await startMerge(there);
     const index = await indexOf(there);
     const at = { cwd: there, home };
-    const { code, stdout } = await run("in", ["main", "-y"], at);
+    const { code, stderr } = await run("in", ["main", "-y"], at);
     assert.equal(code, 0);
-    assert.match(stdout, /staging area was not changed.*conflict/);
+    assert.match(stderr, /^Warning: .*staging area was not changed.*conflict/);
     assert.equal(read(there, "a.txt"), "on disk");
     assert.deepEqual(await indexOf(there), index);
   });
@@ -388,7 +390,7 @@ describe("staging area", parallel, () => {
   test("a new snapshot is saved if only the staging area changed", async (t) => {
     const { here } = await twoCopies(t);
     const at = { cwd: here, home: tempDir(t) };
-    const saved = async () => (await run("out", [], at)).stdout.split(":")[0];
+    const saved = async () => (await run("out", [], at)).stdout.split(" (")[0];
     write(here, { "a.txt": "new" });
     assert.match(await saved(), /^Saved \S+ main@1$/);
     await git(here, "add", "a.txt");
@@ -408,14 +410,14 @@ describe("staging area", parallel, () => {
 
     const refused = await into("main");
     assert.equal(refused.code, 1);
-    assert.match(refused.stderr, /would replace: a\.txt.*-y/s);
+    assert.match(refused.stderr, /would be replaced:\n {2}a\.txt\n.*-y/);
     assert.equal(await staged(there, "a.txt"), "mine");
     const agreed = await into("main", "-y");
-    assert.match(agreed.stdout, /1 changed in the staging area: a\.txt/);
+    assert.match(agreed.stdout, /1 changed in staging: a\.txt/);
     assert.equal(await staged(there, "a.txt"), "staged");
     assert.match((await into("main")).stdout, /already applied/);
     const undone = await into("undo");
-    assert.match(undone.stdout, /1 changed in the staging area: a\.txt/);
+    assert.match(undone.stdout, /1 changed in staging: a\.txt/);
     assert.equal(await staged(there, "a.txt"), "mine");
   });
 

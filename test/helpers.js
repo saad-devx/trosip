@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { capture } from "../src/capture.js";
+import { main } from "../src/cli.js";
 import { findRepo } from "../src/git.js";
 import { HOME_VAR } from "../src/helpers.js";
 import { backupsOf, planRestore, restore } from "../src/restore.js";
@@ -38,6 +39,10 @@ export const read = (dir, name) =>
   fs.readFileSync(path.join(dir, name), "utf8");
 
 export const exists = (dir, name) => fs.existsSync(path.join(dir, name));
+
+// In a terminal, the test runner asks for colors, which would change all texts.
+delete process.env.FORCE_COLOR;
+delete process.env.NO_COLOR;
 
 // The tests, and the commands they start, must not depend on the git settings
 // of this machine. git accepts /dev/null on Windows too. With fixed dates, two
@@ -183,7 +188,7 @@ export async function startMongo() {
 export const parallel = { concurrency: 6 };
 
 /** Runs one of the commands. `side` is "out", "in" or "config". */
-export function run(side, args, { cwd, home, root = ROOT }) {
+export function run(side, args, { cwd, home, root = ROOT, env }) {
   return new Promise((resolve) => {
     const child = execFile(
       process.execPath,
@@ -191,7 +196,7 @@ export function run(side, args, { cwd, home, root = ROOT }) {
       {
         cwd,
         encoding: "utf8",
-        env: { ...process.env, NO_COLOR: "1", [HOME_VAR]: home },
+        env: { ...process.env, [HOME_VAR]: home, ...env },
       },
       (error, stdout, stderr) =>
         resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr }),
@@ -200,6 +205,39 @@ export function run(side, args, { cwd, home, root = ROOT }) {
   });
 }
 
+/**
+ * Runs a command in this process, as if a person sat at a terminal and gave
+ * these answers. What it copies goes to `copied` and not to the clipboard.
+ */
+export async function answer(side, args, { cwd, home, ...answers }) {
+  const { ask = [], pick = [], copied = [] } = answers;
+  const said = [];
+  const asked = [];
+  const say = (text) => said.push(text);
+  const ui = {
+    interactive: true,
+    say,
+    warn: say,
+    error: say,
+    gap: () => {},
+    progress: () => {},
+    copy: async (text) => copied.push(text) > 0,
+    ask: async (question, byDefault) => {
+      asked.push({ question, byDefault });
+      return ask.length > 0 ? ask.shift() : byDefault;
+    },
+    pick: async (title, lines, keys) => {
+      asked.push({ title, lines, keys });
+      return pick.shift() ?? {};
+    },
+  };
+  const code = await main(side, args, { cwd, home, ui });
+  return { code, asked, copied, text: said.join("\n") };
+}
+
+/** For `pick` in `answer`: Enter on a line. */
+export const enter = (index) => ({ index, key: "return" });
+
 /** Starts one of the commands and leaves it running. */
 export function start(side, args, { cwd, home }) {
   return spawn(
@@ -207,7 +245,7 @@ export function start(side, args, { cwd, home }) {
     [path.join(ROOT, "bin", `${side}.js`), ...args],
     {
       cwd,
-      env: { ...process.env, NO_COLOR: "1", [HOME_VAR]: home },
+      env: { ...process.env, [HOME_VAR]: home },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );

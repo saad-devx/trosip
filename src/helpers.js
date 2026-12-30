@@ -57,6 +57,12 @@ export function fail(message, code) {
   throw new UserError(message, code);
 }
 
+/** False for an error in this program, which is shown with its stack trace. */
+export const isExpected = (error) =>
+  error instanceof UserError ||
+  Boolean(error.syscall) ||
+  error.name.startsWith("Mongo");
+
 /** True if the system refused access, often because another program has it. */
 export const isAccessError = ({ code }) =>
   ["EACCES", "EBUSY", "EPERM"].includes(code);
@@ -102,8 +108,6 @@ export const toName = (text) =>
 
 /** True for "name@version" and for an id. Both mean a saved snapshot. */
 export const isReference = (text) => /@\d+$|^x[0-9a-f]{6}$/.test(text);
-
-export const byVersion = (a, b) => b.version - a.version;
 
 /** Every copy of a project has the same ids. Without any, the folder counts. */
 export const isSameProject = (a, b) =>
@@ -299,7 +303,7 @@ export async function lock(file, what) {
   };
   await takeLock(
     take,
-    `${what} is in use by another process. If nothing else is running, delete ${file}`,
+    `${what} is in use by another process.\nIf nothing else is running, delete ${file}`,
   );
   return () => rm(file, { force: true });
 }

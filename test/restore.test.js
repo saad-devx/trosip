@@ -566,7 +566,7 @@ describe("restore", parallel, () => {
     });
     await assert.rejects(
       planRestore({ snapshot: { files }, root: there, vault }),
-      /read me and Read me are the same file.*-x "read\?me"/,
+      /read me and Read me are the same file.*-x "read\?me"/s,
     );
   });
 

@@ -22,7 +22,8 @@ import {
 const LOCK_TIME = 120_000;
 
 // A storage keeps bytes under keys such as "objects/ab/12". The bytes are
-// already encrypted when they get here. `put` stores all of them or none.
+// already encrypted when they get here. `put` stores all of them or none. Only
+// a database has a `password`, which is empty if its address has none.
 
 /** Keeps each key as one file. */
 function openFolder(dir) {
@@ -90,14 +91,13 @@ function openFolder(dir) {
 /** Keeps each key as one document of a MongoDB collection. */
 async function openDatabase(url) {
   const { MongoClient } = await import("mongodb");
-  const location = showStore(url);
   // The driver itself would try for 30 seconds to reach a server.
   const hasLimit = /serverSelectionTimeoutMS=/i.test(url);
   const options = hasLimit ? {} : { serverSelectionTimeoutMS: 10_000 };
   const client = await MongoClient.connect(url, options).catch((error) =>
-    fail(`Cannot open the database ${location}: ${error.message}`),
+    fail(`Cannot open the DB: ${error.message}`),
   );
-  const [, , , name] = location.split("/");
+  const [, , , name] = showStore(url).split("/");
   const items = client
     .db(name ? undefined : PACKAGE) // undefined means the one in the URL
     .collection(PACKAGE, { promoteBuffers: true });
@@ -108,7 +108,8 @@ async function openDatabase(url) {
   };
 
   return {
-    location,
+    location: "The DB", // its address is long, and the settings show it
+    password: client.options.credentials?.password ?? "",
     get: async (key) => (await items.findOne({ _id: key }))?.data ?? null,
     list: (folder) => keysOf(inFolder(folder)),
 
@@ -145,7 +146,7 @@ async function openDatabase(url) {
       };
       await takeLock(
         take,
-        "The snapshot store is in use by another process. Try again in two minutes.",
+        "The DB is in use by another process. Try again in two minutes.",
       );
       return () => items.deleteOne({ _id: "lock", owner });
     },
@@ -159,5 +160,5 @@ export async function openStorage(location) {
   const [, scheme] = /^([a-z][a-z0-9+.-]+):\/\//i.exec(location) ?? [];
   if (!scheme) return openFolder(path.resolve(location));
   if (/^mongodb(\+srv)?$/i.test(scheme)) return openDatabase(location);
-  return fail(`"${scheme}" is not supported. Use a folder or mongodb://...`);
+  return fail(`"${scheme}" is not supported. Use mongodb://...`);
 }

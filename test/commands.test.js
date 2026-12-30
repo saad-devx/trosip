@@ -3,9 +3,10 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
-import { main } from "../src/cli.js";
 import { CONFIG, HOME_VAR, IN, OUT, PACKAGE } from "../src/helpers.js";
 import {
+  answer,
+  enter,
   exists,
   git,
   holdFile,
@@ -29,7 +30,7 @@ async function project(t, files, options) {
   const save = async (...args) => {
     const result = await out(...args);
     assert.equal(result.code, 0, result.stderr);
-    return /Saved \S+ (\S+):/.exec(result.stdout)[1];
+    return /Saved \S+ (\S+) \(/.exec(result.stdout)[1];
   };
   const copy = () => {
     const dir = path.join(tempDir(t), "copy");
@@ -44,27 +45,7 @@ const snapshotFiles = (store) =>
     .readdirSync(path.join(store, "snapshots"))
     .map((name) => path.join(store, "snapshots", name));
 
-/** Runs a command in this process with prepared answers to its questions. */
-async function answer(side, args, { cwd, home, ask = [], pick = [] }) {
-  const said = [];
-  const asked = [];
-  const ui = {
-    interactive: true,
-    say: (text) => said.push(text),
-    warn: (text) => said.push(text),
-    ask: async (question, byDefault) => {
-      asked.push({ question, byDefault });
-      return ask.length > 0 ? ask.shift() : byDefault;
-    },
-    pick: async (title, lines) => {
-      asked.push({ title, lines });
-      return pick.shift();
-    },
-    progress: () => {},
-  };
-  const code = await main(side, args, { cwd, home, ui });
-  return { code, asked, text: said.join("\n") };
-}
+const ONE_CHANGED = /^Saved .*\n {2}1 changed\nRestore with/;
 
 describe("commands", parallel, () => {
   test("work saved in one copy is restored in another, .env included", async (t) => {
@@ -83,10 +64,10 @@ describe("commands", parallel, () => {
     fs.rmSync(path.join(p.cwd, "b.js"));
     const saved = await p.out();
     assert.equal(saved.code, 0, saved.stderr);
-    assert.match(saved.stdout, /1 changed, 1 new, 1 deleted, 1 ignored/);
-    assert.match(saved.stdout, /\.env/);
-    assert.match(saved.stdout, /Skipped.*node_modules/);
-    const id = /Saved (\S+) \S+:/.exec(saved.stdout)[1];
+    assert.match(saved.stdout, /\n {2}1 changed, 1 new, 1 deleted\n/);
+    assert.match(saved.stdout, /\n {2}1 ignored by git: \.env\n/);
+    assert.match(saved.stdout, /\n {2}Skipped folders: node_modules\n/);
+    const id = /Saved (\S+) /.exec(saved.stdout)[1];
     assert.ok(saved.stdout.includes(`${IN} ${id}`));
 
     const restored = await p.into(copy, id);
@@ -120,7 +101,7 @@ describe("commands", parallel, () => {
     write(cwd, { "a.txt": "new" });
     const first = await run("out", [], at);
     assert.ok(exists(cwd, ".trosip/keys") && exists(cwd, "my-store/snapshots"));
-    assert.match(first.stdout, /Saved \S+ \S+: 1 changed \(/);
+    assert.match(first.stdout, ONE_CHANGED);
     assert.match((await run("out", [], at)).stdout, /No changes since/);
     const named = await run("out", ["-i", ".trosip/keys", ".trosip"], at);
     assert.match(named.stdout, /Nothing to save/);
@@ -136,7 +117,7 @@ describe("commands", parallel, () => {
     write(cwd, { "a.txt": "newer" });
     const { stdout } = await run("out", [], at);
     assert.ok(exists(cwd, ".trosip/keys"));
-    assert.match(stdout, /Saved \S+ \S+: 1 changed \(/);
+    assert.match(stdout, ONE_CHANGED);
   });
 
   test("a snapshot cannot change the settings of this tool", async (t) => {
@@ -147,7 +128,7 @@ describe("commands", parallel, () => {
     const home = path.join(there, "tool");
     write(here, { "tool/config.json": '{ "relay": "off" }' });
     const { stdout } = await run("out", [], { cwd: here, home });
-    const [, id] = /Saved \S+ (\S+):/.exec(stdout);
+    const [, id] = /Saved (\S+) /.exec(stdout);
     for (const folder of [home, path.join(link, "tool")]) {
       const at = { cwd: there, home: folder };
       const refused = await run("in", [id, "-y"], at);
@@ -167,8 +148,8 @@ describe("commands", parallel, () => {
         cwd,
         home: p.home,
       });
-      assert.match(stdout, /Saved \S+ \S+: 1 changed/, stderr);
-      return /Saved \S+ (\S+):/.exec(stdout)[1];
+      assert.match(stdout, ONE_CHANGED, stderr);
+      return /Saved \S+ (\S+) /.exec(stdout)[1];
     };
     const first = await save(link, "a.txt");
     const again = await p.out("-i", path.join(link, "a.txt"));
@@ -252,10 +233,10 @@ describe("commands", parallel, () => {
     write(p.cwd, { "a.log": "x", "b.log": "x", "c.txt": "x" });
     // A shell without quotes turns *.log into the names of the files.
     const { stdout } = await p.out("-x", "a.log", "b.log");
-    assert.match(stdout, /^Saved \S+ main@1: 1 new/);
-    assert.match(stdout, /Left out as you asked: a\.log, b\.log\n/);
+    assert.match(stdout, /^Saved \S+ main@1 .*\n {2}1 new\n/);
+    assert.match(stdout, /\n {2}Left out: a\.log, b\.log\n/);
     const named = await p.out("-x", "a.log", "--", "logs");
-    assert.match(named.stdout, /^Saved \S+ logs@1: 2 new/);
+    assert.match(named.stdout, /^Saved \S+ logs@1 .*\n {2}2 new\n/);
   });
 
   test("words that cannot be the name of a snapshot are explained", async (t) => {
@@ -275,9 +256,9 @@ describe("commands", parallel, () => {
     assert.match((await p.back()).stdout, /No snapshots yet/);
 
     const folder = await p.out("docs");
-    assert.match(folder.stdout, /^Saved \S+ docs@1: 1 changed, 1 new/);
-    assert.ok(folder.stdout.includes(`${OUT} -i docs`), folder.stdout);
-    assert.ok(!(await p.out("other")).stdout.includes("-i"));
+    assert.match(folder.stdout, /^Saved \S+ docs@1 .*\n {2}1 changed, 1 new\n/);
+    assert.ok(folder.stderr.includes(`${OUT} -i docs`), folder.stderr);
+    assert.equal((await p.out("other")).stderr, "");
   });
 
   test("without a branch, the commit gives the name", async (t) => {
@@ -296,10 +277,10 @@ describe("commands", parallel, () => {
     assert.equal(refused.code, 1);
     assert.ok(refused.stderr.includes(`${OUT} -i .`), refused.stderr);
     const first = await run("out", ["-i", "."], { cwd, home });
-    assert.match(first.stdout, /Saved \S+ my-notes@1: 1 new/);
+    assert.match(first.stdout, /Saved \S+ my-notes@1 .*\n {2}1 new\n/);
     write(cwd, { "a.txt": "2" });
     const second = await run("out", ["-i", "."], { cwd, home });
-    assert.match(second.stdout, /Saved \S+ my-notes@2: 1 new/);
+    assert.match(second.stdout, /Saved \S+ my-notes@2 .*\n {2}1 new\n/);
     const back = await run("in", ["my-notes@1", "-y"], { cwd, home });
     assert.equal(back.code, 0, back.stderr);
     assert.equal(read(cwd, "a.txt"), "1");
@@ -336,11 +317,11 @@ describe("commands", parallel, () => {
     write(p.cwd, { "a.txt": "mine" });
     assert.equal(await p.save(), "main@1");
     const only = await p.into(elsewhere, "main", "-y");
-    assert.match(only.stdout, /main@1 is already applied/, only.stderr);
+    assert.match(only.stdout, /Restored \S+ main@1/, only.stderr);
 
     write(other, { "z.txt": "other" });
     const saved = await run("out", [], { cwd: other, home: p.home });
-    assert.match(saved.stdout, /Saved \S+ main@1:/);
+    assert.match(saved.stdout, /Saved \S+ main@1 /);
     write(p.cwd, { "a.txt": "x" });
     assert.equal((await p.back("main@1", "-y")).code, 0);
     assert.equal(read(p.cwd, "a.txt"), "mine");
@@ -362,7 +343,6 @@ describe("commands", parallel, () => {
     write(other, { "z.txt": "other" });
     await p.save();
     await run("out", [], { cwd: other, home: p.home });
-    write(other, { "z.txt": "z" });
 
     const { stdout } = await p.back("-a");
     const lines = stdout.trim().split("\n");
@@ -371,7 +351,7 @@ describe("commands", parallel, () => {
     assert.ok(id, stdout);
     const restored = await p.back(id, "-y");
     assert.equal(restored.code, 0, restored.stderr);
-    assert.equal(read(other, "z.txt"), "other");
+    assert.equal(read(p.cwd, "z.txt"), "other");
     assert.equal((await p.back("-d", id, "-y")).code, 0);
     assert.equal((await p.back("-a")).stdout.trim().split("\n").length, 1);
     assert.match((await p.back(id)).stderr, /There is no snapshot/);
@@ -381,7 +361,7 @@ describe("commands", parallel, () => {
     const p = await project(t);
     write(p.cwd, { "a.txt": "new" });
     const saved = await p.out();
-    const [, id] = /^Saved (x[0-9a-f]{6}) main@1:/.exec(saved.stdout) ?? [];
+    const [, id] = /^Saved (x[0-9a-f]{6}) main@1 /.exec(saved.stdout) ?? [];
     assert.ok(
       saved.stdout.endsWith(`Restore with: ${IN} ${id}\n`),
       saved.stdout,
@@ -390,15 +370,15 @@ describe("commands", parallel, () => {
     assert.ok((await p.back()).stdout.startsWith(start));
     assert.ok((await p.back("-a")).stdout.startsWith(start));
     const at = { cwd: p.cwd, home: p.home };
-    const picked = await answer("in", [], { ...at, pick: [null] });
+    const picked = await answer("in", [], at);
     assert.ok(picked.asked[0].lines[0].startsWith(start));
     const deleting = await answer("in", ["-d", id], at);
-    assert.ok(deleting.asked[0].question.includes(start));
+    assert.ok(deleting.text.includes(start), deleting.text);
     const label = `${id} main@1`;
     assert.ok((await p.out()).stdout.startsWith(`No changes since ${label},`));
     write(p.cwd, { "a.txt": "newer" });
     const restored = await p.back(id, "-y");
-    assert.ok(restored.stdout.startsWith(`Restored ${label} `));
+    assert.ok(restored.stdout.startsWith(`Restored ${label}\n`));
     const deleted = await p.back("-d", id, "-y");
     assert.equal(deleted.stdout, `Deleted ${label}\n`);
   });
@@ -600,33 +580,30 @@ describe("commands", parallel, () => {
     assert.doesNotMatch((await p.into(other)).stdout, new RegExp(id));
     const { code, stderr } = await p.into(other, id);
     assert.equal(code, 1);
-    assert.match(stderr, /inside the project/);
+    assert.match(stderr, /from another project: /);
   });
 
-  test("a script outside the project restores only with -y", async (t) => {
+  test("a script restores into another project only with -y, and always into the present folder", async (t) => {
     const p = await project(t);
+    const other = await makeRepo(t, { "z.txt": "z" });
     write(p.cwd, { "a.txt": "new" });
     const id = await p.save();
     write(p.cwd, { "a.txt": "one\n" });
-    const elsewhere = tempDir(t);
-    const refused = async (place) => {
-      const { code, stderr } = await p.into(elsewhere, id);
-      assert.equal(code, 1);
-      assert.ok(stderr.includes(place) && stderr.includes("-y"), stderr);
-    };
-    await refused(p.cwd);
+    for (const place of [other, tempDir(t)]) {
+      const before = fs.readdirSync(place);
+      const refused = await p.into(place, id);
+      assert.equal(refused.code, 1);
+      const [, advice] = refused.stderr.split("1 file: a.txt\n");
+      assert.ok(advice.includes(place) && advice.includes("-y"), advice);
+      assert.deepEqual(fs.readdirSync(place), before);
+      const restored = await p.into(place, id, "-y");
+      assert.equal(read(place, "a.txt"), "new", restored.stderr);
+      assert.ok(restored.stdout.endsWith(`Undo with: ${IN} undo\n`));
+      assert.equal(restored.stderr, "", "its commit is not expected here");
+      assert.equal((await p.into(place, "undo")).code, 0);
+      assert.deepEqual(fs.readdirSync(place), before);
+    }
     assert.equal(read(p.cwd, "a.txt"), "one\n");
-    const there = await p.into(elsewhere, id, "-y");
-    assert.equal(read(p.cwd, "a.txt"), "new", there.stderr);
-    assert.deepEqual(fs.readdirSync(elsewhere), []);
-    assert.ok(there.stdout.endsWith(`${IN} undo, in ${p.cwd}\n`), there.stdout);
-
-    fs.renameSync(p.cwd, path.join(tempDir(t), "moved"));
-    await refused(elsewhere);
-    assert.deepEqual(fs.readdirSync(elsewhere), []);
-    const here = await p.into(elsewhere, id, "-y");
-    assert.deepEqual(fs.readdirSync(elsewhere), ["a.txt"], here.stderr);
-    assert.ok(here.stdout.endsWith(`${IN} undo\n`), here.stdout);
   });
 
   test("only the named files are restored", async (t) => {
@@ -649,9 +626,11 @@ describe("commands", parallel, () => {
     await git(p.cwd, "commit", "-qam", "not pushed");
     write(p.cwd, { "b.txt": "x" });
     const id = await p.save();
-    assert.match((await p.into(copy, id)).stdout, /commit/);
+    const head = (await git(p.cwd, "rev-parse", "HEAD")).slice(0, 7);
+    const { stderr } = await p.into(copy, id);
+    assert.match(stderr, new RegExp(`^Warning: .*commit ${head}`));
     fs.rmSync(path.join(p.cwd, "b.txt"));
-    assert.doesNotMatch((await p.back(id)).stdout, /commit/);
+    assert.equal((await p.back(id)).stderr, "");
   });
 
   test("files can be excluded once, for a project, or always", async (t) => {
@@ -670,10 +649,10 @@ describe("commands", parallel, () => {
     assert.doesNotMatch(await listed(shared), /1 ignored/);
 
     for (const list of [".env,a.txt", ".env a.txt"]) {
-      write(once.cwd, { "b.txt": "3" });
+      write(once.cwd, { "b.txt": list });
       const output = await listed(once, "-x", list);
-      assert.match(output, /: 1 new/, output);
-      assert.doesNotMatch(output, /ignores/);
+      assert.match(output, /\n {2}1 new\n/, output);
+      assert.doesNotMatch(output, /ignored/);
     }
 
     const always = await project(t, files);
@@ -686,8 +665,8 @@ describe("commands", parallel, () => {
     const p = await project(t, { ".gitignore": ".env\n", "a.txt": "1" });
     write(p.cwd, { ".env": "K=1", "a.txt": "2" });
     const typo = await p.out("-x", ".evn", "-x", "a.txt");
-    assert.match(typo.stdout, /No file matches: -x \.evn\n/);
-    assert.doesNotMatch((await p.out("-x", ".env")).stdout, /No file matches/);
+    assert.match(typo.stderr, /^Warning: No file matches: -x \.evn\n$/);
+    assert.equal((await p.out("-x", ".env")).stderr, "");
   });
 
   test("excluded files are not restored either", async (t) => {
@@ -791,7 +770,7 @@ describe("commands", parallel, () => {
     const p = await project(t);
     const { code, stdout } = await p.set("store", tempDir(t));
     assert.equal(code, 0);
-    assert.doesNotMatch(stdout, /saved before/);
+    assert.doesNotMatch(stdout, /Earlier/);
   });
 
   test("a home folder with a relative path works and is not saved", async (t) => {
@@ -799,7 +778,7 @@ describe("commands", parallel, () => {
     write(p.cwd, { "a.txt": "x" });
     const at = { cwd: p.cwd, home: "data" };
     const { stdout, stderr } = await run("out", [], at);
-    assert.match(stdout, /Saved \S+ main@1: 1 changed \(/, stderr);
+    assert.match(stdout, ONE_CHANGED, stderr);
     assert.match(
       (await run("out", [], at)).stdout,
       /No changes since \S+ main@1/,
@@ -810,8 +789,8 @@ describe("commands", parallel, () => {
     const p = await project(t, { ".gitignore": "certs/\nlogs/\n" });
     write(p.cwd, { "certs/dev.pem": "x", "logs/a.log": "x", "b.txt": "x" });
     const { stdout } = await p.out("-i", ".", "certs");
-    assert.match(stdout, /1 new, 1 ignored/);
-    assert.match(stdout, /Skipped ignored folders: logs\. .* include "logs"\n/);
+    assert.match(stdout, / {2}1 new\n {2}1 ignored by git: certs\/dev\.pem\n/);
+    assert.match(stdout, / {2}Skipped folders: logs\n.* include "logs"\n/);
   });
 
   test("the command that is suggested for a skipped folder works", async (t) => {
@@ -820,7 +799,7 @@ describe("commands", parallel, () => {
     const { stdout } = await p.out();
     const [, folder] = new RegExp(`${CONFIG} include "(.+)"`).exec(stdout);
     assert.equal((await p.set("include", folder)).code, 0);
-    assert.match((await p.out()).stdout, /1 changed, 1 ignored/);
+    assert.match((await p.out()).stdout, / {2}1 changed\n {2}1 ignored/);
   });
 
   test("a store on a drive that is not connected is reported, not created", async (t) => {
@@ -843,7 +822,8 @@ describe("commands", parallel, () => {
     assert.equal(shown.code, 0);
     assert.ok(shown.stdout.includes(path.join(p.home, "config.json")));
     assert.ok(shown.stdout.includes(path.join(p.home, "store")));
-    assert.match(shown.stdout, /exclude +nothing\n.*relay +on\n/s);
+    assert.match(shown.stdout, /remote +none\n.*exclude +nothing\n/s);
+    assert.match(shown.stdout, /relay +on\n/);
     assert.equal(exists(p.home, "config.json"), false);
     // PowerShell passes a,b as "a b" to a script and as two arguments to a
     // program, so all forms must work.
@@ -889,13 +869,17 @@ describe("commands", parallel, () => {
   test("a setting that does not exist or has a bad value is refused", async (t) => {
     const p = await project(t);
     const refused = [
-      [["stroe", "x"], /"stroe" is not a setting.*store, exclude, include/],
+      [["stroe", "x"], /"stroe" is not a setting.*store, remote, exclude/s],
       [["undo"], /"undo" is not a setting/],
       [["relay", "nonsense"], /"relay" must be .*on.*off/],
       [["relay", "on", "off"], /one value/],
       [["store", "my", "snapshots"], /one value.*quotes/],
-      [["store", "redis://localhost/x"], /redis/],
+      [["store", "mongodb://127.0.0.1:9/x"], /a folder.*trosip remote "mongo/],
       [["store", ""], /"store" must be/],
+      [["remote", "backup"], /"remote" must be a mongodb:/],
+      [["remote", "redis://localhost/x"], /redis/],
+      [["remote", "on", "off"], /one value/],
+      [["sync", "off"], /trosip remote off/],
     ];
     for (const [args, reason] of refused) {
       const { code, stderr } = await p.set(...args);
@@ -903,6 +887,18 @@ describe("commands", parallel, () => {
       assert.match(stderr, reason);
     }
     assert.equal(exists(p.home, "config.json"), false);
+  });
+
+  test("without a database there is nothing to sync", async (t) => {
+    const p = await project(t);
+    for (const args of [["sync"], ["remote", "on"], ["store", "off"]]) {
+      const { code, stderr } = await p.set(...args);
+      assert.equal(code, 1, args.join(" "));
+      assert.match(stderr, /trosip remote "mongodb:/);
+    }
+    assert.equal(exists(p.home, "config.json"), false);
+    const { stdout } = await p.set("remote", "off");
+    assert.match(stdout, /^store +.*store\nremote +none\n$/);
   });
 
   test("help names all commands, and unknown options point to it", async (t) => {
@@ -919,7 +915,10 @@ describe("commands", parallel, () => {
       for (const option of ["--nope", "--config", "-m", "-n", "-o"]) {
         const wrong = await command(option, "x");
         assert.equal(wrong.code, 1);
-        assert.match(wrong.stderr, new RegExp(`^Unknown option '${option}'`));
+        assert.match(
+          wrong.stderr,
+          new RegExp(`^Error: Unknown option '${option}'`),
+        );
         assert.match(wrong.stderr, /See \w+ -h\n$/);
       }
       assert.match((await command("-v")).stdout, /^\d+\.\d+\.\d+\n$/);
@@ -941,6 +940,39 @@ describe("commands", parallel, () => {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /^Node\.js 22\.15.*is needed/);
     assert.equal(exists(p.home, "."), false);
+  });
+
+  test("on a terminal, colors show what matters", async (t) => {
+    const p = await project(t);
+    write(p.cwd, { "a.txt": "new" });
+    const at = { cwd: p.cwd, home: p.home };
+    const colors = { FORCE_COLOR: "1" };
+    const { stdout } = await run("out", [], { ...at, env: colors });
+    const id = String.raw`\x1b\[36mx[0-9a-f]{6}\x1b\[39m`;
+    const first = String.raw`^\x1b\[32mSaved\x1b\[39m \x1b\[1m${id} main@1\x1b\[22m`;
+    assert.match(stdout, new RegExp(first));
+    const last = String.raw`Restore with: \x1b\[1m${IN} ${id}\x1b\[22m\n$`;
+    assert.match(stdout, new RegExp(last));
+    const wrong = await run("in", ["nothing"], { ...at, env: colors });
+    assert.match(
+      wrong.stderr,
+      /^\x1b\[1m\x1b\[31mError:\S+ There is no snapshot/,
+    );
+    const pipe = await run("in", [], at);
+    assert.match(pipe.stdout, /^x[0-9a-f]{6} {2}main@1 /);
+  });
+
+  test("a git.exe in the project is not run", async (t) => {
+    if (process.platform !== "win32") return t.skip("only Windows runs it");
+    const p = await project(t);
+    write(p.cwd, { "a.txt": "new" });
+    fs.copyFileSync(process.execPath, path.join(p.cwd, "git.exe"));
+    const { stdout, stderr } = await run("out", ["-x", "git.exe"], {
+      cwd: p.cwd,
+      home: p.home,
+      env: { NoDefaultCurrentDirectoryInExePath: undefined },
+    });
+    assert.match(stdout, /^Saved /, stderr);
   });
 
   test("the commands can be renamed in package.json alone", async (t) => {
@@ -967,7 +999,7 @@ describe("commands", parallel, () => {
     // This copy has no node_modules, as on a system without iroh.
     const shared = await run("out", ["-s"], env);
     assert.equal(shared.code, 1);
-    assert.match(shared.stderr, /^Sharing does not work on this system/);
+    assert.match(shared.stderr, /^Error: Sharing does not work on this system/);
 
     write(p.cwd, { "a.txt": "newer" });
     const saved = await run("out", [], env);
@@ -1017,59 +1049,92 @@ describe("questions", parallel, () => {
     assert.equal(read(copy, "a.txt"), "new");
   });
 
-  test("outside the project, the recorded folder is offered with default yes", async (t) => {
+  /** Saves a change of one project, which is then undone. */
+  async function saved(t) {
     const p = await project(t);
     write(p.cwd, { "a.txt": "new" });
-    const id = await p.save();
-    await git(p.cwd, "checkout", "-q", "a.txt");
-    const elsewhere = tempDir(t);
-    const { code, asked } = await answer("in", [id], {
-      cwd: elsewhere,
-      home: p.home,
-    });
-    assert.equal(code, 0);
-    assert.equal(asked.length, 1);
-    assert.equal(asked[0].byDefault, true);
-    assert.ok(asked[0].question.includes(p.cwd), asked[0].question);
+    await p.save();
+    const [id] = /x[0-9a-f]{6}/.exec((await p.back()).stdout);
+    write(p.cwd, { "a.txt": "one\n" });
+    return { p, id };
+  }
+
+  test("in another project, a snapshot can go here or where it was saved", async (t) => {
+    const { p, id } = await saved(t);
+    const other = await makeRepo(t, { "z.txt": "z" });
+    const at = { cwd: other, home: p.home };
+    const here = await answer("in", [id], { ...at, pick: [enter(0)] });
+    assert.equal(here.code, 0, here.text);
+    assert.ok(here.text.startsWith(`${id} main@1 is from another project: `));
+    assert.match(here.text, /1 file: a\.txt/);
+    // The names come first, because a long path is cut at its end.
+    const nameOf = (place) => path.basename(place);
+    assert.deepEqual(here.asked[0].lines, [
+      `${nameOf(other)} (here)                ${other}`,
+      `${nameOf(p.cwd)} (where it was saved)  ${p.cwd}`,
+    ]);
+    assert.equal(here.asked.length, 1);
+    assert.equal(read(other, "a.txt"), "new");
+    assert.equal(read(p.cwd, "a.txt"), "one\n");
+
+    const there = await answer("in", [id], { ...at, pick: [enter(1)] });
     assert.equal(read(p.cwd, "a.txt"), "new");
-    assert.deepEqual(fs.readdirSync(elsewhere), []);
+    assert.ok(there.text.includes(`main@1 in ${p.cwd}\n`), there.text);
+    assert.ok(there.text.endsWith(`${IN} undo (in ${p.cwd})`), there.text);
+    const neither = await answer("in", [id], at);
+    assert.equal(neither.code, 1);
+    assert.match(neither.text, /Nothing was changed/);
   });
 
-  test("a no to the recorded folder offers the present one", async (t) => {
-    const p = await project(t);
-    write(p.cwd, { "a.txt": "new" });
-    const id = await p.save();
-    write(p.cwd, { "a.txt": "one\n" });
+  test("files of another project replace others only after a yes", async (t) => {
+    const { p, id } = await saved(t);
+    const other = await makeRepo(t, { "a.txt": "another file" });
+    const at = { cwd: other, home: p.home, pick: [enter(0)] };
+    const declined = await answer("in", [id], at);
+    assert.equal(declined.code, 1);
+    assert.match(declined.text, /would be replaced:\n {2}a\.txt/);
+    assert.equal(read(other, "a.txt"), "another file");
+    const pick = [enter(0)];
+    assert.equal(
+      (await answer("in", [id], { ...at, pick, ask: [true] })).code,
+      0,
+    );
+    assert.equal(read(other, "a.txt"), "new");
+    assert.equal((await p.into(other, "undo")).code, 0);
+    assert.equal(read(other, "a.txt"), "another file");
+  });
+
+  test("outside every project, the folder where it was saved comes first", async (t) => {
+    const { p, id } = await saved(t);
     const elsewhere = tempDir(t);
     const at = { cwd: elsewhere, home: p.home };
-    const neither = await answer("in", [id], { ...at, ask: [false] });
-    assert.equal(neither.code, 1);
-    assert.deepEqual(
-      neither.asked.map(({ byDefault }) => byDefault),
-      [true, false],
-    );
+    const { asked } = await answer("in", [id], { ...at, pick: [enter(0)] });
+    assert.match(asked[0].lines[0], /^\S+ \(where it was saved\)/);
+    assert.equal(read(p.cwd, "a.txt"), "new");
     assert.deepEqual(fs.readdirSync(elsewhere), []);
-    await answer("in", [id], { ...at, ask: [false, true] });
+    await answer("in", [id], { ...at, pick: [enter(1)] });
     assert.equal(read(elsewhere, "a.txt"), "new");
-    assert.equal(read(p.cwd, "a.txt"), "one\n");
   });
 
-  test("if the recorded folder is gone, the present folder is offered", async (t) => {
-    const p = await project(t);
-    write(p.cwd, { "a.txt": "new" });
-    const id = await p.save();
-    fs.renameSync(p.cwd, path.join(tempDir(t), "moved"));
-    const elsewhere = tempDir(t);
-    const plain = await answer("in", [id], { cwd: elsewhere, home: p.home });
-    assert.equal(plain.asked[0].byDefault, true);
-    assert.ok(plain.asked[0].question.includes(elsewhere));
-    assert.match(plain.asked[0].question, /1 file: a\.txt/);
-    assert.equal(read(elsewhere, "a.txt"), "new");
+  test("on another computer, only the present folder is offered", async (t) => {
+    const { p, id } = await saved(t);
     const other = await makeRepo(t, { "z.txt": "z" });
-    const wrong = await answer("in", [id], { cwd: other, home: p.home });
-    assert.equal(wrong.asked[0].byDefault, false, "another git project");
-    assert.equal(wrong.code, 1);
-    assert.equal(exists(other, "a.txt"), false);
+    const elsewhere = tempDir(t);
+    fs.renameSync(p.cwd, path.join(tempDir(t), "moved"));
+    for (const isTaken of [false, true]) {
+      // The same path can lead to something else there.
+      if (isTaken) fs.cpSync(other, p.cwd, { recursive: true });
+      const at = { cwd: elsewhere, home: p.home };
+      const plain = await answer("in", [id], at);
+      assert.equal(plain.asked[0].byDefault, true);
+      assert.ok(plain.asked[0].question.includes(elsewhere));
+      assert.equal(read(elsewhere, "a.txt"), "new");
+      fs.rmSync(path.join(elsewhere, "a.txt"));
+      const wrong = await answer("in", [id], { cwd: other, home: p.home });
+      assert.equal(wrong.asked[0].byDefault, false, "another git project");
+      assert.equal(wrong.code, 1);
+      assert.equal(exists(other, "a.txt"), false);
+    }
   });
 
   test("restoring into the home folder of the user is not the default", async (t) => {
@@ -1101,10 +1166,11 @@ describe("questions", parallel, () => {
     write(p.cwd, { "a.txt": "second" });
     await p.save();
     const at = { cwd: p.cwd, home: p.home };
-    const canceled = await answer("in", [], { ...at, pick: [null] });
+    const canceled = await answer("in", [], at);
     assert.equal(canceled.code, 0);
     assert.equal(read(p.cwd, "a.txt"), "second");
-    const { code, asked } = await answer("in", ["-y"], { ...at, pick: [1] });
+    const restoring = { ...at, pick: [enter(1)] };
+    const { code, asked } = await answer("in", ["-y"], restoring);
     assert.equal(code, 0);
     assert.ok(asked[0].lines[1].includes(first));
     assert.equal(read(p.cwd, "a.txt"), "first");
@@ -1120,10 +1186,41 @@ describe("questions", parallel, () => {
     assert.match((await p.back()).stdout, new RegExp(id));
     const picked = await answer("in", ["-d"], {
       ...at,
-      pick: [0],
+      pick: [enter(0)],
       ask: [true],
     });
     assert.equal(picked.code, 0);
     assert.doesNotMatch((await p.back()).stdout, new RegExp(id));
+  });
+
+  test("tro copies the id, also if nothing changed since", async (t) => {
+    const p = await project(t);
+    const at = { cwd: p.cwd, home: p.home };
+    assert.deepEqual((await answer("out", [], at)).copied, []);
+    write(p.cwd, { "a.txt": "new" });
+    const first = await answer("out", [], at);
+    const [, id] = /Saved (\S+) /.exec(first.text);
+    assert.deepEqual(first.copied, [id]);
+    assert.ok(first.text.endsWith(`ID copied. Restore with: ${IN} ${id}`));
+    assert.deepEqual((await answer("out", [], at)).copied, [id]);
+  });
+
+  test("Space in the list copies the id and does nothing else", async (t) => {
+    const { p, id } = await saved(t);
+    const at = { cwd: p.cwd, home: p.home };
+    for (const args of [[], ["-d"]]) {
+      const pick = [{ index: 0, key: "space" }];
+      const { code, asked, copied, text } = await answer("in", args, {
+        ...at,
+        pick,
+      });
+      assert.equal(code, 0);
+      assert.equal(asked.length, 1);
+      assert.ok(asked[0].keys.space);
+      assert.deepEqual(copied, [id]);
+      assert.equal(text, `Copied ${id}`);
+    }
+    assert.equal(read(p.cwd, "a.txt"), "one\n");
+    assert.match((await p.back()).stdout, new RegExp(id));
   });
 });

@@ -9,6 +9,8 @@ test("with no config file, snapshots go to the store folder and nothing is exclu
   const home = tempDir(t);
   assert.deepEqual(await loadConfig(home), {
     store: path.join(home, "store"),
+    remote: null,
+    off: null,
     exclude: [],
     include: [],
     relay: "on",
@@ -46,14 +48,31 @@ test("the settings can hold a password, so only their owner can read them", asyn
 
 test("the settings are shown without the password", async (t) => {
   const home = tempDir(t);
-  const store = "mongodb://me:secret-word@db.example.org/x?tls=true";
-  write(home, { "config.json": JSON.stringify({ store }) });
-  for (const args of [[], ["store"]]) {
-    const { code, stdout } = await run("config", args, { cwd: home, home });
-    assert.equal(code, 0);
-    assert.match(stdout, /store +mongodb:\/\/db\.example\.org\/x\n/);
-    assert.ok(!stdout.includes("secret-word"), stdout);
+  const remote = "mongodb://me:secret-word@db.example.org/x?tls=true";
+  for (const [off, shown] of [
+    [undefined, /remote +mongodb:\/\/db\.example\.org\/x\n/],
+    ["remote", /remote +off \(mongodb:\/\/db\.example\.org\/x\)\n/],
+  ]) {
+    write(home, { "config.json": JSON.stringify({ remote, off }) });
+    for (const args of [[], ["remote"]]) {
+      const { code, stdout } = await run("config", args, { cwd: home, home });
+      assert.equal(code, 0);
+      assert.match(stdout, shown);
+      assert.ok(!stdout.includes("secret-word"), stdout);
+    }
   }
+});
+
+test("a database that version 0.3 had as its store is the remote", async (t) => {
+  const home = tempDir(t);
+  const remote = "mongodb://db.example.org/x";
+  const old = { store: remote, relay: "off" };
+  write(home, { "config.json": JSON.stringify(old) });
+  const config = await loadConfig(home);
+  assert.equal(config.store, path.join(home, "store"));
+  assert.equal(config.remote, remote);
+  await saveConfig(home, { relay: null });
+  assert.deepEqual(JSON.parse(read(home, "config.json")), { remote });
 });
 
 test("a config file that is not valid JSON is reported by path", async (t) => {
@@ -72,8 +91,13 @@ test("a misspelled setting is an error, not ignored", async (t) => {
 
 test("a setting of the wrong type is an error", async (t) => {
   const home = tempDir(t);
-  write(home, { "config.json": '{ "exclude": ".env" }' });
-  await assert.rejects(loadConfig(home), /exclude/);
+  for (const [text, reason] of [
+    ['{ "exclude": ".env" }', /"exclude" must be a list/],
+    ['{ "off": "both" }', /"off" must be store or remote/],
+  ]) {
+    write(home, { "config.json": text });
+    await assert.rejects(loadConfig(home), reason);
+  }
 });
 
 test("a project file can add exclude and include patterns", async (t) => {

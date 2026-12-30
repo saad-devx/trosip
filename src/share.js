@@ -6,7 +6,7 @@ import {
 } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { checkPath, fail, isName, PACKAGE } from "./helpers.js";
-import { logCode, logReceived, showTransfer } from "./logger.js";
+import { logCode, logReceived, logSent, showTransfer } from "./logger.js";
 import { chunksIn, MAX_CHUNK, pack, partsOf, unpack } from "./vault.js";
 
 // The code: "t", and then in hex the version (1 byte), a secret (16 bytes),
@@ -393,8 +393,8 @@ export async function receiveSnapshot(
         time === snapshot.time &&
         isDeepStrictEqual(files, snapshot.files),
     );
-    if (own) return { snapshot: own, isSaved: true };
     const missing = await vault.missing([...sizes.keys()]);
+    if (own && missing.length === 0) return { snapshot: own, isSaved: true };
     if (missing.length > 0) {
       await sendMessage(channel, Buffer.from(missing.join(""), "hex"));
     }
@@ -406,7 +406,7 @@ export async function receiveSnapshot(
       done += size;
       onProgress(done, total);
     }
-    return { snapshot: { ...snapshot, code } };
+    return { snapshot: own ?? { ...snapshot, code } };
   });
   await sendMessage(channel, Buffer.alloc(0));
   return saved;
@@ -422,23 +422,24 @@ export async function share(snapshot, { config, vault, ui }) {
   const key = derive(secret, "endpoint");
   const listener = await listen({ key, relay: config.relay });
   try {
-    logCode(ui, makeCode(secret, listener.place), listener.hasRelay, config);
+    const code = makeCode(secret, listener.place);
+    await logCode(ui, code, listener.hasRelay, config);
     const { promise, resolve, reject } = Promise.withResolvers();
     const onChannel = async (channel) => {
       try {
-        const onProgress = showTransfer(ui, "Sending", channel);
+        const onProgress = showTransfer(ui, () => `Sending ${channel.way()}`);
         await sendSnapshot(channel, { snapshot, vault, token, onProgress });
         resolve(channel.way());
       } catch (error) {
-        if (error.code === "REFUSED") ui.say(error.message);
+        if (error.code === "REFUSED") ui.warn(error.message);
         else if (error.code !== "CONNECTION") reject(error);
-        else ui.say(`${error.message} The code still works.`);
+        else ui.warn(`${error.message} The code still works.`);
       } finally {
         await channel.close();
       }
     };
     listener.serve(onChannel).catch(reject);
-    ui.say(`Sent ${await promise}.`);
+    logSent(ui, await promise);
   } finally {
     await listener.close();
   }
@@ -451,7 +452,7 @@ export async function receive(code, { vault, ui }) {
   const { snapshots } = await vault.list();
   const earlier = snapshots.find((snapshot) => snapshot.code === record);
   if (earlier) {
-    logReceived(ui, earlier);
+    logReceived(ui, earlier, false);
     return earlier;
   }
 
@@ -462,11 +463,10 @@ export async function receive(code, { vault, ui }) {
       vault,
       token: derive(secret, "token"),
       code: record,
-      onProgress: showTransfer(ui, "Receiving", channel),
+      onProgress: showTransfer(ui, () => `Receiving ${channel.way()}`),
     });
-    const way = channel.way();
     await channel.finish();
-    logReceived(ui, snapshot, way);
+    logReceived(ui, snapshot, true);
     return snapshot;
   } catch (error) {
     if (error.code !== "CONNECTION") throw error;

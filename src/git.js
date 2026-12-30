@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  byVersion,
   fail,
   IN,
   isInside,
@@ -190,9 +189,9 @@ export async function ofProject(snapshots, { root, repo, ids }) {
 }
 
 /**
- * Finds a snapshot by its id, by "name@version", or by its name alone, which
- * means the newest version. For names, the project around `cwd` comes first.
- * Null if there is none.
+ * Finds a snapshot by its id, by "name@version", or by its name alone. Of
+ * several, the first one counts, so `snapshots` must begin with the newest. For
+ * names, the project around `cwd` comes first. Null if there is none.
  */
 export async function findSnapshot(text, snapshots, cwd) {
   const exact = snapshots.find(({ key }) => key === text);
@@ -205,20 +204,21 @@ export async function findSnapshot(text, snapshots, cwd) {
   );
   if (named.length === 0) return null;
   const mine = await ofProject(named, await projectAt(cwd));
-  if (mine.length > 0) return mine.sort(byVersion)[0];
+  if (mine.length > 0) return mine[0];
 
-  const [{ project }] = named;
+  const [newest] = named;
+  const { project } = newest;
   if (!named.every((other) => isSameProject(other.project, project))) {
     const projects = new Set(named.map((other) => other.project.name));
     fail(
-      `Several projects have a snapshot "${text}": ${[...projects].join(", ")}. Use the id from the list: ${IN} -a`,
+      `Several projects have a snapshot "${text}": ${[...projects].join(", ")}\nUse the ID from the list: ${IN} -a`,
     );
   }
-  return named.sort(byVersion)[0];
+  return newest;
 }
 
 export const notFound = (text) =>
-  fail(`There is no snapshot "${text}". See them all with: ${IN} -a`);
+  fail(`There is no snapshot "${text}"\nSee them all with: ${IN} -a`);
 
 /** Reads the content of blobs. Returns a map from id to content. */
 export async function readBlobs(root, ids) {

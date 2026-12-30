@@ -222,7 +222,7 @@ export async function capture(options) {
   const { root, repo, ids } = await projectAt(cwd);
   if (!repo && paths.length === 0) {
     fail(
-      `This folder is not in a git repository, so say what to save: ${OUT} -i <files or folders>. For the whole folder: ${OUT} -i .`,
+      `This folder is not in a git repository, so say what to save: ${OUT} -i <files or folders>\nFor the whole folder: ${OUT} -i .`,
     );
   }
   const names = paths.length > 0 ? paths : [root];
@@ -255,7 +255,7 @@ export async function capture(options) {
     } catch (error) {
       if (!isAccessError(error)) throw error;
       return fail(
-        `Cannot read ${file} (${error.code}). Close the program that is using it, or leave it out: ${OUT} -x "${toPattern(file)}"`,
+        `Cannot read ${file} (${error.code}).\nClose the program that is using it, or leave it out: ${OUT} -x "${toPattern(file)}"`,
       );
     }
   });

@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { IN, OUT, UserError } from "../src/helpers.js";
 import { planRestore, restore } from "../src/restore.js";
 import {
@@ -18,6 +19,7 @@ import {
 } from "../src/share.js";
 import { pack } from "../src/vault.js";
 import {
+  answer,
   apply,
   exists,
   git,
@@ -417,6 +419,19 @@ describe("transfer", parallel, () => {
     assert.equal((await from.list()).snapshots.length, 1);
   });
 
+  test("a snapshot known from a database gets its content too", async (t) => {
+    const repo = await makeRepo(t);
+    const [from, to] = [await makeVault(t), await makeVault(t)];
+    write(repo, { "a.txt": "new" });
+    const sent = await save(from, repo);
+    await to.write([{ ...sent, key: "x000001", remote: true }]);
+    const { snapshots } = await to.list();
+    const { snapshot } = await deliver(sent, from, to);
+    assert.deepEqual([snapshot], snapshots);
+    assert.deepEqual((await to.list()).snapshots, snapshots);
+    assert.deepEqual(await to.missing([sent.files[0].hash]), []);
+  });
+
   test("a valid description leads to a request for content", async (t) => {
     const link = connection();
     const vault = await makeVault(t);
@@ -529,11 +544,13 @@ describe("transfer", parallel, () => {
     const vault = await makeVault(t);
     const kept = { path: "a", link: "b", staged: { deleted: true } };
     const entry = { ...kept, staged: { deleted: true, extra: 1 }, extra: 1 };
+    const local = { key: "../x", deleted: true, remote: true, code: "x" };
     await sendManifest(
-      { ...manifest, files: [entry], root: "C:/x", code: "x", extra: 1 },
+      { ...manifest, files: [entry], root: "C:/x", ...local, extra: 1 },
       vault,
     );
     const [{ key, ...saved }] = (await vault.list()).snapshots;
+    assert.match(key, /^x[0-9a-f]{6}$/);
     assert.deepEqual(saved, { ...manifest, files: [kept] });
   });
 });
@@ -638,10 +655,22 @@ describe("sharing", { ...parallel, ...needsNetwork }, () => {
     );
   });
 
+  test("a received snapshot is synced with the database", async (t) => {
+    const { here, there } = await project(t);
+    const store = "mongodb://127.0.0.1:9/x?serverSelectionTimeoutMS=200";
+    const config = JSON.stringify({ relay: "off", store });
+    write(there.home, { "config.json": config });
+    const { code } = await offer(t, ["-s"], here);
+    const received = await run("in", [code], there);
+    assert.equal(received.code, 0, received.stderr);
+    assert.equal(read(there.cwd, "a.txt"), "new");
+    assert.match(received.stderr, /^Warning: Not synced\. Cannot open the DB/);
+  });
+
   test("an earlier snapshot can be shared without some of its files", async (t) => {
     const { here, there } = await project(t);
     const saved = await run("out", [], here);
-    const [, id] = /Saved \S+ (\S+):/.exec(saved.stdout);
+    const [, id] = /Saved (\S+) /.exec(saved.stdout);
     write(here.cwd, { "a.txt": "changed later" });
     const { code, ended } = await offer(t, ["-s", id, "-x", ".env"], here);
     const received = await run("in", [code], there);
@@ -650,6 +679,20 @@ describe("sharing", { ...parallel, ...needsNetwork }, () => {
     assert.equal(exists(there.cwd, ".env"), false);
     assert.match((await run("in", [], there)).stdout, /1 file .* a\.txt$/m);
     assert.equal((await ended).code, 0);
+  });
+
+  test("the code is copied, and not the id", async (t) => {
+    const { here, there } = await project(t);
+    const copied = [];
+    const sharing = answer("out", ["-s"], { ...here, copied });
+    while (copied.length === 0) await sleep(20);
+    const [code] = copied;
+    const received = await run("in", [code], there);
+    assert.equal(received.code, 0, received.stderr);
+    const { text } = await sharing;
+    assert.ok(text.includes(`${IN} ${code}\n`), text);
+    assert.match(text, /\nCode copied\. .*once/);
+    assert.equal(copied.length, 1);
   });
 
   test("a name without a version is saved first, and then sent", async (t) => {

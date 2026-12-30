@@ -223,6 +223,73 @@ test("a store can be opened on another computer only with its own key", async (t
   await openVault({ home: other.home, storage: other.storage });
 });
 
+/** Opens one store as different computers do. A database has a password. */
+async function withPassword(t) {
+  const dir = path.join(tempDir(t), "store");
+  const storage = await openStorage(dir);
+  const open = (home, password, relock) =>
+    openVault({ home, storage: { ...storage, password }, relock });
+  return { dir, storage, open, home: () => tempDir(t) };
+}
+
+test("the password of a database opens its store on another computer", async (t) => {
+  const { dir, open, home } = await withPassword(t);
+  const [here, there] = [home(), home()];
+  const first = await open(here, "pass-word");
+  const saved = await first.save(manifest([]));
+  await assert.rejects(open(there, "pass-ward"), /trosip remote.*same address/);
+  assert.ok(!fs.existsSync(path.join(there, "keys")));
+  const second = await open(there, "pass-word");
+  assert.deepEqual((await second.list()).snapshots, [saved]);
+
+  // Whoever sees the store must find neither the password nor the key.
+  const [name] = fs.readdirSync(path.join(here, "keys"));
+  const key = fs.readFileSync(path.join(here, "keys", name), "utf8").trim();
+  const bytes = everything(dir);
+  const raw = Buffer.from(key, "hex").toString("latin1");
+  for (const text of ["pass-word", hashOf("pass-word"), key, raw]) {
+    assert.ok(!bytes.includes(text));
+  }
+});
+
+test("a new password opens the store after a computer with the key has set it", async (t) => {
+  const { open, home } = await withPassword(t);
+  const joined = home();
+  await open(home(), "old");
+  await open(joined, "old");
+  await open(joined, "new"); // it has the key now, so any password works
+  await assert.rejects(open(home(), "new"), /same address/);
+  await open(joined, "new", true);
+  await open(home(), "new");
+  await assert.rejects(open(home(), "old"), /same address/);
+});
+
+test("a database from an older version can be opened with its password too", async (t) => {
+  const { storage, open, home } = await withPassword(t);
+  const here = home();
+  await openVault({ home: here, storage });
+  const { check } = JSON.parse(await storage.get("format"));
+  const old = Buffer.from(JSON.stringify({ version: 1, check }));
+  await storage.put("format", old);
+  await assert.rejects(open(home(), "word"), /same address/);
+  await openVault({ home: here, storage });
+  assert.deepEqual(await storage.get("format"), old, "a folder stays as it is");
+  await open(here, "word");
+  await open(home(), "word");
+});
+
+test("a database without a password needs the key file", async (t) => {
+  const { open, home } = await withPassword(t);
+  await open(home(), "");
+  const there = home();
+  await assert.rejects(
+    open(there, ""),
+    ({ message }) =>
+      message.includes(`Copy this file`) &&
+      message.includes(path.join(there, "keys")),
+  );
+});
+
 test("a store cannot make the tool use another file as its key", async (t) => {
   const { home, storage } = await setup(t);
   fs.writeFileSync(path.join(home, "known.txt"), "00".repeat(32));
@@ -337,8 +404,9 @@ test("every snapshot gets a short id that is not in use", async (t) => {
   assert.match(await save(), /^x[0-9a-f]{6}$/);
 
   await storage.put("snapshots/xbbbbbb", Buffer.from("damaged"));
+  await vault.write([{ key: "xdddddd", time: "2026", deleted: true }]);
   const real = crypto.randomBytes;
-  const drawn = ["aaaaaa", "aaaaaa", "bbbbbb", "cccccc"];
+  const drawn = ["aaaaaa", "aaaaaa", "bbbbbb", "dddddd", "cccccc"];
   crypto.randomBytes = (size) =>
     size === 3 ? Buffer.from(drawn.shift(), "hex") : real(size);
   syncBuiltinESMExports();
@@ -347,6 +415,37 @@ test("every snapshot gets a short id that is not in use", async (t) => {
     syncBuiltinESMExports();
   });
   assert.deepEqual([await save(), await save()], ["xaaaaaa", "xcccccc"]);
+});
+
+test("a snapshot with an id is saved as it is, and only with its content", async (t) => {
+  const { vault, put, storage, objects } = await setup(t);
+  await vault.save(manifest([]));
+  const files = [{ path: "a", ...(await put("a")) }];
+  const synced = { ...manifest(files), key: "x000001", version: 1 };
+  await vault.save(synced);
+  const { snapshots } = await vault.list();
+  const versions = snapshots.map(({ version }) => version);
+  assert.deepEqual([versions, snapshots.length], [[1, 1], 2]);
+  assert.deepEqual(
+    snapshots.find(({ key }) => key === "x000001"),
+    synced,
+  );
+  await storage.remove(await objects());
+  await assert.rejects(vault.save({ ...synced, key: "x000002" }), /deleted/);
+});
+
+test("a deleted snapshot leaves a mark, which keeps its id but no content", async (t) => {
+  const { vault, put, objects } = await setup(t);
+  const { size, hash } = await put("x");
+  const { key, time } = await vault.save(manifest([{ path: "a", size, hash }]));
+  const mark = { key, time, deleted: true };
+  await vault.write([mark]);
+  const { snapshots, deleted } = await vault.list();
+  assert.deepEqual([snapshots, deleted], [[], [mark]]);
+  await vault.remove([]);
+  assert.deepEqual(await objects(), []);
+  await vault.remove([key]);
+  assert.deepEqual((await vault.list()).deleted, []);
 });
 
 test("a new version is always higher than those that are left", async (t) => {

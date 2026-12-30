@@ -5,10 +5,10 @@ import {
   CONFIG,
   fail,
   IN,
+  isExpected,
   OUT,
   realPath,
   splitList,
-  UserError,
   VERSION,
 } from "./helpers.js";
 import { runIn } from "./in.js";
@@ -71,6 +71,7 @@ function parse(args, { name, options }) {
 
 /** Runs a command: "out", "in" or "config". Returns its exit code. */
 export async function main(side, args, { cwd, home, ui }) {
+  ui.gap();
   try {
     const command = COMMANDS[side];
     const { options, names } = parse(args, command);
@@ -79,21 +80,22 @@ export async function main(side, args, { cwd, home, ui }) {
     else if (side === "config") await configure(names, { cwd, home, ui });
     else {
       const place = await realPath(cwd);
-      const store = await openStore(home);
+      const store = await openStore(home, ui);
+      const context = { ...store, options, cwd: place, ui };
       try {
-        return await command.run(names, { ...store, options, cwd: place, ui });
+        const code = await command.run(names, context);
+        await store.sync?.push(); // what the database turned out not to have
+        return code;
       } finally {
-        await store.vault.close();
+        await store.sync?.close();
       }
     }
     return 0;
   } catch (error) {
-    const isExpected =
-      error instanceof UserError ||
-      error.syscall ||
-      error.name.startsWith("Mongo");
-    ui.warn(isExpected ? error.message : error.stack);
+    ui.error(isExpected(error) ? error.message : error.stack);
     return 1;
+  } finally {
+    ui.gap();
   }
 }
 
@@ -106,6 +108,8 @@ export async function start(side) {
     process.exitCode = 1;
     return;
   }
+  // Without this, Windows runs a git.exe that is in the project.
+  process.env.NoDefaultCurrentDirectoryInExePath = "1";
   // Output can be cut short, as in "tro | head -1". That is not an error.
   process.stdout.on("error", (error) => {
     if (error.code === "EPIPE") process.exit(0);

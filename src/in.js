@@ -1,13 +1,8 @@
 import { existsSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { projectConfig } from "./config.js";
-import {
-  findSnapshot,
-  knownCommits,
-  notFound,
-  ofProject,
-  projectAt,
-} from "./git.js";
+import { knownCommits, notFound, ofProject, projectAt } from "./git.js";
 import {
   fail,
   IN,
@@ -22,88 +17,105 @@ import {
   describe,
   labelOf,
   listNames,
+  logCopied,
   logDamaged,
+  logDeclined,
+  logDeleted,
   logEmpty,
   logRestored,
   logUndone,
   logUnmatched,
+  table,
 } from "./logger.js";
 import { backupsOf, planRestore, restore } from "./restore.js";
 import { isCode, receive } from "./share.js";
+import { find } from "./sync.js";
 
 /**
- * Gets a yes or no. A script cannot answer, so there the command stops and
- * says which option answers the question.
+ * Asks before something is lost. A script cannot answer, so there the command
+ * stops and gives the advice.
  */
-async function confirm(question, byDefault, forScripts, { options, ui }) {
+async function confirm(fact, question, advice, { options, ui }) {
   if (options.yes) return true;
-  if (!ui.interactive) fail(forScripts);
-  return ui.ask(question, byDefault);
+  if (!ui.interactive) fail(`${fact}\n${advice}`);
+  ui.warn(fact);
+  return ui.ask(question, false);
 }
 
-/** Finds the project to restore into. Returns null if the user says no. */
-async function choosePlace(snapshot, context) {
-  const here = await projectAt(context.cwd);
-  if ((await ofProject([snapshot], here)).length > 0) return here;
+/**
+ * Finds the project to restore into, which is the one around the present
+ * folder. If the snapshot is from another one, the user decides. Returns null
+ * if they cancel.
+ */
+async function choosePlace(snapshot, { cwd, options, ui }) {
+  const here = await projectAt(cwd);
+  const isOwn = (await ofProject([snapshot], here)).length > 0;
+  if (isOwn || options.yes) return { ...here, isOwn };
 
   const { name, root, ids } = snapshot.project;
   const files = snapshot.files.map((file) => file.path);
-  const fact = `This snapshot is from "${name}" and has ${count(files.length, "file")}: ${listNames(files)}`;
-  const offer = (place, byDefault) =>
-    confirm(
-      `${fact}\nRestore it into ${place}?`,
-      byDefault,
-      `${fact}\nRun this inside the project, or add -y to restore it into ${place}`,
-      context,
-    );
-  const there = root && existsSync(root) ? await projectAt(root) : null;
-  const isThere = there && (ids.length === 0 || isSameProject({ ids }, there));
-  if (isThere && (await offer(there.root, true))) return there;
+  const fact = `${labelOf(snapshot)} is from another project: ${name}\n  ${count(files.length, "file")}: ${listNames(files)}`;
+  if (!ui.interactive) fail(`${fact}\nAdd -y to restore it into ${here.root}`);
+  ui.warn(fact);
 
-  // It is probably a mistake to put the files into another project, or between
-  // the personal files of the user.
-  const isUnlikely =
-    isThere ||
-    here.repo !== null ||
-    isSameFolder(here.root, await realPath(os.homedir()));
-  return (await offer(here.root, !isUnlikely)) ? here : null;
+  // On another computer, the same path leads to nothing or to something else.
+  const there = root && existsSync(root) ? await projectAt(root) : null;
+  if (there && (ids.length === 0 || isSameProject({ ids }, there))) {
+    const places = [
+      { ...here, note: "here" },
+      { ...there, note: "where it was saved", isOwn: true },
+    ];
+    if (!here.repo) places.reverse();
+    const lines = table(
+      places.map((place) => [
+        `${path.basename(place.root)} (${place.note})`,
+        place.root,
+      ]),
+    );
+    const uses = { return: "restore" };
+    const { index } = await ui.pick("Where should it go?", lines, uses);
+    return places[index] ?? null;
+  }
+  // It is rarely meant to go into another repository, or between the personal
+  // files of the user.
+  const isHome = isSameFolder(here.root, await realPath(os.homedir()));
+  const byDefault = !here.repo && !isHome;
+  const agreed = await ui.ask(`Restore it into ${here.root}?`, byDefault);
+  return agreed ? here : null;
 }
 
 /** Asks before a restore or an undo replaces content that is saved nowhere. */
 async function confirmConflicts({ conflicts }, isUndo, context) {
   if (conflicts.length === 0) return true;
   const files = listNames(conflicts, 10);
-  const [problem, question, advice] = isUndo
-    ? [
-        "These files were edited after the restore, and the edits would be lost",
+  return isUndo
+    ? confirm(
+        `Edits made after the restore would be lost:\n  ${files}`,
         "Undo anyway?",
         "Add -y to undo anyway.",
-      ]
-    : [
-        "These files have content here that this would replace",
-        `Replace them? You can undo it with: ${IN} undo`,
-        `Add -y to replace them, or -x <file> to keep one. You can undo it with: ${IN} undo`,
-      ];
-  return confirm(
-    `${problem}:\n  ${files}\n${question}`,
-    false,
-    `${problem}: ${files}. ${advice}`,
-    context,
-  );
+        context,
+      )
+    : confirm(
+        `${count(conflicts.length, "file")} with other content would be replaced:\n  ${files}`,
+        "Replace? You can undo it.",
+        "Add -y to replace, or -x <file> to keep one.",
+        context,
+      );
 }
 
 function declined({ ui }) {
-  ui.say("Nothing was changed.");
+  logDeclined(ui);
   return 1;
 }
 
 async function restoreSnapshot(snapshot, names, context) {
-  const { cwd, config, vault, backups, own, options, ui } = context;
+  const { cwd, config, vault, sync, backups, own, options, ui } = context;
   const place = await choosePlace(snapshot, context);
   if (!place) return declined(context);
+  await sync?.fetch(snapshot);
 
   // Names are relative to the present folder if that is part of the project.
-  const { root, repo } = place;
+  const { root, repo, isOwn } = place;
   const isElsewhere = pathFrom(root, cwd) === null;
   const base = isElsewhere ? root : cwd;
   const only = await Promise.all(
@@ -124,10 +136,10 @@ async function restoreSnapshot(snapshot, names, context) {
   if (!(await confirmConflicts(plan, false, context))) return declined(context);
   await restore({ plan, snapshot, root, vault, backups });
 
-  const head = snapshot.git?.head;
-  const isKnown =
-    !repo || !head || (await knownCommits(repo, [head])).has(head);
-  logRestored(ui, { snapshot, root, plan, isKnown, isElsewhere });
+  const head = isOwn && repo && snapshot.git?.head;
+  const lacksCommit = head && !(await knownCommits(repo, [head])).has(head);
+  const elsewhere = isElsewhere && root;
+  logRestored(ui, { snapshot, plan, isOwn, elsewhere, lacksCommit });
   return 0;
 }
 
@@ -143,45 +155,49 @@ async function undo(names, context) {
   const plan = await planRestore({ snapshot: backup, root, repo, vault });
   if (!(await confirmConflicts(plan, true, context))) return declined(context);
   await restore({ plan, snapshot: backup, root, vault, backups });
-  logUndone(ui, root, plan);
+  logUndone(ui, plan);
   return 0;
 }
 
 /** Deletes snapshots. `damaged` are the keys of those that cannot be read. */
 async function deleteSnapshots(snapshots, damaged, context) {
+  const { vault, sync, ui } = context;
   const lines = [
     ...describe(snapshots, true),
     ...damaged.map((key) => `${key}  cannot be read`),
   ].join("\n  ");
+  const labels = [...snapshots.map(labelOf), ...damaged];
   const agreed = await confirm(
-    `Delete for good?\n  ${lines}\n`,
-    false,
-    "Deleting needs a confirmation. Add -y to delete without a question.",
+    `${count(labels.length, "snapshot")} would be deleted for good:\n  ${lines}`,
+    "Delete?",
+    "Add -y to delete.",
     context,
   );
   if (!agreed) return declined(context);
-  const keys = [...snapshots.map(({ key }) => key), ...damaged];
-  await context.vault.remove(keys);
-  const labels = [...snapshots.map(labelOf), ...damaged];
-  context.ui.say(`Deleted ${labels.join(", ")}`);
+  await sync?.bury(snapshots);
+  const keys = sync ? [] : snapshots.map(({ key }) => key);
+  await vault.remove([...keys, ...damaged]);
+  logDeleted(ui, labels);
+  await sync?.pull(); // this also deletes them in the database
   return 0;
 }
 
 async function deleteNamed(names, context) {
-  const { snapshots, damaged } = await context.vault.list();
-  const found = new Set();
+  const { damaged } = await context.vault.list();
+  const found = new Map();
   for (const name of names) {
     if (damaged.includes(name)) continue;
-    const snapshot = await findSnapshot(name, snapshots, context.cwd);
-    found.add(snapshot ?? notFound(name));
+    const snapshot = (await find(name, context)) ?? notFound(name);
+    found.set(snapshot.key, snapshot);
   }
   const keys = damaged.filter((key) => names.includes(key));
-  return deleteSnapshots([...found], keys, context);
+  return deleteSnapshots([...found.values()], keys, context);
 }
 
-/** Lists the snapshots of this project, or lets the user pick one. */
+/** Lists the snapshots of this project. At a terminal, one can be chosen. */
 async function choose(context) {
-  const { cwd, options, vault, ui } = context;
+  const { cwd, options, vault, sync, ui } = context;
+  await sync?.pull();
   const { snapshots, damaged } = await vault.list();
   if (damaged.length > 0) logDamaged(ui, damaged);
   const mine = options.all
@@ -198,23 +214,35 @@ async function choose(context) {
     return 0;
   }
   const action = options.delete ? "delete" : "restore";
-  const choice = await ui.pick(`Pick a snapshot to ${action}`, lines);
-  if (choice === null) return 0;
+  const uses = { return: action, space: "copy the ID" };
+  const { index, key } = await ui.pick(
+    `Pick a snapshot to ${action}`,
+    lines,
+    uses,
+  );
+  if (index === undefined) return 0;
+  if (key === "space") {
+    await logCopied(ui, mine[index]);
+    return 0;
+  }
   return options.delete
-    ? deleteSnapshots([mine[choice]], [], context)
-    : restoreSnapshot(mine[choice], [], context);
+    ? deleteSnapshots([mine[index]], [], context)
+    : restoreSnapshot(mine[index], [], context);
 }
 
 /** Restores, receives, lists or deletes snapshots, or undoes a restore. */
 export async function runIn(args, context) {
-  const { cwd, options, vault } = context;
+  const { options, sync } = context;
   const [first, ...names] = args;
   if (first === undefined) return choose(context);
   if (options.delete) return deleteNamed(args, context);
   if (first === "undo") return undo(names, context);
-  const { snapshots } = await vault.list();
-  const known = await findSnapshot(first, snapshots, cwd);
-  if (!known && !isCode(first)) notFound(first);
-  const snapshot = known ?? (await receive(first, context));
-  return restoreSnapshot(snapshot, names, context);
+  if (!isCode(first)) {
+    const snapshot = (await find(first, context)) ?? notFound(first);
+    return restoreSnapshot(snapshot, names, context);
+  }
+  const snapshot = await receive(first, context);
+  const code = await restoreSnapshot(snapshot, names, context);
+  await sync?.upload();
+  return code;
 }
