@@ -14,9 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A release does not wait for macOS: GitHub often has no free machine.
-        # The push to main tests the same commit there.
-        os: ${{ fromJSON(github.ref_type == 'tag' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+        # Add macos-latest again when GitHub has free machines for it.
+        os: [ubuntu-latest, windows-latest]
         node: [22, 24, 26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15

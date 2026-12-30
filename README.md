@@ -1,3 +1,5 @@
+![Trosip](https://raw.githubusercontent.com/saad-devx/trosip/main/trosip.webp)
+
 # trosip
 
 [![npm version](https://badge.fury.io/js/trosip.svg)](https://badge.fury.io/js/trosip)
